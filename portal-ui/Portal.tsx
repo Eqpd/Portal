@@ -1066,22 +1066,22 @@ export default function Portal() {
               <div className={`flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full ${syncStatus.online ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-600"}`}>
                 {syncStatus.online ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
                 {syncStatus.online ? "Online" : "Offline"}
-                {syncStatus.pendingCount > 0 && <span className="ml-1 bg-amber-400 text-white rounded-full px-1 text-[10px]">{syncStatus.pendingCount}</span>}
+                {syncStatus.pendingCount > 0 && <span className="ml-1 bg-amber-400 text-white rounded-full px-1.5 text-[11px]">{syncStatus.pendingCount}</span>}
               </div>
               {syncStatus.lastSyncAt && (
-                <div className="flex items-center gap-0.5 text-[10px] text-slate-400">
-                  <Clock className="w-2.5 h-2.5" />
+                <div className="flex items-center gap-1 text-xs text-slate-500">
+                  <Clock className="w-3 h-3" />
                   <span>Synced {timeAgo(syncStatus.lastSyncAt)}</span>
                 </div>
               )}
-              <Button variant="ghost" size="sm" className="h-6 px-2 text-xs" disabled={syncPending} onClick={() => void handleSyncNow()}>
-                <RefreshCw className={`w-3 h-3 mr-1 ${syncPending ? "animate-spin" : ""}`} />
+              <Button variant="ghost" size="sm" className="h-11 px-3 text-sm" disabled={syncPending} onClick={() => void handleSyncNow()}>
+                <RefreshCw className={`w-4 h-4 mr-1.5 ${syncPending ? "animate-spin" : ""}`} />
                 {syncPending ? "Syncing…" : "Sync now"}
               </Button>
               {syncError && <p role="alert" className="text-xs text-red-600 max-w-60">{syncError}</p>}
               {/* Show when a new UI version is ready but we're mid-transaction */}
               {uiUpdatePending && phase !== 'idle' && (
-                <div className="flex items-center gap-0.5 text-[10px] text-indigo-500 font-medium mt-0.5">
+                <div className="flex items-center gap-1 text-xs text-indigo-500 font-medium mt-0.5">
                   <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse" />
                   <span>Update ready</span>
                 </div>
@@ -1093,8 +1093,8 @@ export default function Portal() {
             <div className="text-sm font-semibold text-slate-700">{portalAuth.armoury.name}</div>
             <div className="flex items-center gap-1 justify-end">
               {isElectron && (
-                <Button variant="ghost" size="sm" aria-label="Portal settings" onClick={() => setShowSettings(true)} className="text-xs h-6 px-2">
-                  <Settings className="h-3 w-3" />
+                <Button variant="ghost" size="sm" aria-label="Portal settings" onClick={() => setShowSettings(true)} className="h-11 w-11 p-0">
+                  <Settings className="h-5 w-5" />
                 </Button>
               )}
             </div>
@@ -1145,14 +1145,14 @@ export default function Portal() {
                 <button
                   disabled={phase !== 'idle'}
                   onClick={() => { setUpdateCountdown(null); (window as any).electronAPI?.installUpdate?.(); }}
-                  className="flex items-center gap-1.5 bg-white text-emerald-700 font-semibold text-xs px-3 py-1 rounded-full hover:bg-emerald-50 transition-colors"
+                  className="flex min-h-11 items-center gap-1.5 bg-white text-emerald-700 font-semibold text-sm px-4 rounded-full hover:bg-emerald-50 transition-colors disabled:opacity-60"
                 >
-                  <RefreshCw className="w-3 h-3" />Install Now
+                  <RefreshCw className="w-4 h-4" />Install now
                 </button>
                 {updateCountdown !== null && (
                   <button
                     onClick={() => setUpdateCountdown(null)}
-                    className="text-white/70 hover:text-white text-xs underline"
+                    className="min-h-11 px-3 text-white/80 hover:text-white text-sm font-medium"
                   >
                     Skip
                   </button>
@@ -1166,7 +1166,7 @@ export default function Portal() {
               <span>Update check failed: {(appUpdate as any).message}</span>
               <button
                 onClick={() => setAppUpdate({ state: 'idle' })}
-                className="ml-auto text-white/70 hover:text-white text-xs underline"
+                className="ml-auto min-h-11 px-3 text-white/80 hover:text-white text-sm font-medium"
               >
                 Dismiss
               </button>
@@ -1244,7 +1244,7 @@ export default function Portal() {
                   {phase === "user_scanned" && (
                     <div className="mt-2">
                       <div className="flex items-center justify-between mb-1">
-                        <span className="text-xs text-slate-500">Auto-commit in</span>
+                        <span className="text-sm text-slate-500">Auto-commit in</span>
                         <span className={`text-sm font-bold ${countdown <= 5 ? "text-red-500" : "text-slate-700"}`}>{countdown}s</span>
                       </div>
                       <div className="h-1.5 bg-slate-200 rounded-full overflow-hidden">
@@ -1350,9 +1350,9 @@ export default function Portal() {
                       onChange={e => setDemoInput(e.target.value)}
                       onKeyDown={e => e.key === "Enter" && handleDemoScan()}
                       placeholder="Simulate RFID scan…"
-                      className="text-xs h-8"
+                      className="h-11 text-sm"
                     />
-                    <Button size="sm" onClick={handleDemoScan} className="h-8 text-xs px-3">Scan</Button>
+                    <Button onClick={handleDemoScan} className="h-11 px-5">Scan</Button>
                   </div>
                 )}
               </div>
