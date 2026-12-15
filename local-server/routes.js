@@ -3,6 +3,9 @@ const { v4: uuidv4 } = require('uuid');
 
 // ── Local auth middleware ───────────────────────────────────────────────────
 // Requires a valid token that matches the stored token exactly.
+// Statuses that can never be checked out, matching the web portal and companion app.
+const OUT_OF_SERVICE_STATUSES = ['out_of_service', 'retired', 'maintenance', 'lost', 'awaiting_calibration'];
+
 function portalAuth(req, res, next) {
   const token = (req.headers.authorization || '').replace('Bearer ', '').trim();
   const storedToken = db.getConfig('token');
@@ -82,6 +85,47 @@ module.exports = function registerRoutes(app, { apiBaseUrl = '', onOrganisationP
     res.json({
       id: eq.id, name: eq.name, category: eq.category,
       status: eq.status, rfidTag: eq.rfidTag, armouryId: eq.armouryId,
+    });
+  });
+
+  // ── GET /api/portal/equipment/:id/checkout-warnings ──────────────────────
+  // Bookings and faults live on the organisation site, so ask it while online.
+  // Offline, only the saved status is known, and the answer says so.
+  app.get('/api/portal/equipment/:id/checkout-warnings', portalAuth, async (req, res) => {
+    const eq = db.getEquipmentById(req.params.id);
+    if (!eq) return res.status(404).json({ message: 'Equipment not found' });
+
+    const token = db.getConfig('token');
+    if (apiBaseUrl && token) {
+      try {
+        const query = req.query.userId ? `?userId=${encodeURIComponent(String(req.query.userId))}` : '';
+        const remote = await fetch(`${apiBaseUrl}/api/portal/equipment/${encodeURIComponent(eq.id)}/checkout-warnings${query}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (remote.ok) {
+          const data = await remote.json();
+          return res.json({
+            status: data.status || eq.status,
+            outOfService: data.outOfService === true,
+            booking: data.booking || null,
+            openFaults: Array.isArray(data.openFaults) ? data.openFaults : [],
+            serviceAlerts: Array.isArray(data.serviceAlerts) ? data.serviceAlerts : [],
+            offline: false,
+          });
+        }
+      } catch {
+        // Unreachable: fall back to what the kiosk has saved.
+      }
+    }
+
+    res.json({
+      status: eq.status,
+      outOfService: OUT_OF_SERVICE_STATUSES.includes(eq.status),
+      booking: null,
+      openFaults: [],
+      serviceAlerts: [],
+      offline: true,
     });
   });
 

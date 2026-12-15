@@ -7,7 +7,7 @@ import { EquipLogo } from "./components/ui/equip-logo";
 import {
   AlertCircle, Link2, Link2Off, Shield,
   CheckCircle, XCircle, Trash2, Settings, Wifi, WifiOff, Clock,
-  Download, RefreshCw,
+  Download, RefreshCw, AlertTriangle, CalendarClock, Wrench,
 } from "lucide-react";
 import { getCategoryIcon, AvailabilityGrid, RecentMovements } from "@portal-shared/index";
 import type { RecentMovement } from "@portal-shared/index";
@@ -111,6 +111,46 @@ interface TransactionItem {
   category: string;
   status: "available" | "checked_out" | "maintenance" | "lost";
   action: "check_out" | "check_in";
+  /** Booking, fault and servicing notes shown under the row. */
+  notes?: string[];
+}
+
+interface CheckoutWarnings {
+  status: string;
+  outOfService: boolean;
+  booking: { id: string; operationName: string; startAt: string; endAt: string; reservedForName: string | null } | null;
+  openFaults: { id: string; severity: string; label: string | null; description: string | null; reportedAt: string }[];
+  serviceAlerts: { id: string; kind: string; dueAt: string; message: string }[];
+  /** True when the organisation site couldn't be reached, so bookings and faults weren't checked. */
+  offline?: boolean;
+}
+
+interface WarningPrompt {
+  itemName: string;
+  category: string;
+  booking: CheckoutWarnings["booking"];
+  openFaults: CheckoutWarnings["openFaults"];
+}
+
+interface ScanNotice {
+  tone: "warning" | "error";
+  message: string;
+}
+
+function formatStatusLabel(status: string): string {
+  return status.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+}
+
+function formatKioskDateTime(value: string): string {
+  return new Date(value).toLocaleString("en-NZ", {
+    weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false,
+  });
+}
+
+function describeBookingTime(booking: NonNullable<CheckoutWarnings["booking"]>, now = new Date()): string {
+  return new Date(booking.startAt) <= now
+    ? `Now until ${formatKioskDateTime(booking.endAt)}`
+    : `${formatKioskDateTime(booking.startAt)} to ${formatKioskDateTime(booking.endAt)}`;
 }
 
 interface SyncStatus {
@@ -219,6 +259,30 @@ export default function Portal() {
   const [resultType, setResultType] = useState<"checkout" | "checkin" | "mixed" | "error">("checkout");
   const [cardFlash, setCardFlash] = useState<"checkout" | "checkin" | "mixed" | "error" | null>(null);
   const [idleError, setIdleError] = useState<string | null>(null);
+
+  // Booking and fault warnings for the asset just scanned.
+  const [scanNotice, setScanNotice] = useState<ScanNotice | null>(null);
+  const scanNoticeTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [warningPrompt, setWarningPrompt] = useState<WarningPrompt | null>(null);
+  const warningResolveRef = useRef<((proceed: boolean) => void) | null>(null);
+
+  const showScanNotice = useCallback((notice: ScanNotice) => {
+    setScanNotice(notice);
+    if (scanNoticeTimeoutRef.current) clearTimeout(scanNoticeTimeoutRef.current);
+    scanNoticeTimeoutRef.current = setTimeout(() => setScanNotice(null), 6000);
+  }, []);
+
+  const askAboutWarnings = useCallback((prompt: WarningPrompt) => new Promise<boolean>((resolve) => {
+    warningResolveRef.current = resolve;
+    setWarningPrompt(prompt);
+  }), []);
+
+  const answerWarningPrompt = useCallback((proceed: boolean) => {
+    const resolve = warningResolveRef.current;
+    warningResolveRef.current = null;
+    setWarningPrompt(null);
+    resolve?.(proceed);
+  }, []);
   const idleErrorTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [recentMovements, setRecentMovements] = useState<RecentMovement[]>([]);
   const [availableCounts, setAvailableCounts] = useState<{ category: string; available: number; total: number }[]>([]);
@@ -529,6 +593,8 @@ export default function Portal() {
 
   // ── Scan a tag ───────────────────────────────────────────────────────────────
   const processTag = useCallback(async (tag: string) => {
+    // While the booking or fault question is open, scans wait for an answer.
+    if (warningResolveRef.current) return;
     if (!portalAuth) return;
     const cleanTag = tag.trim().toUpperCase();
     if (!cleanTag) return;
@@ -640,13 +706,69 @@ export default function Portal() {
                 await Promise.all([fetchRecentMovements(), fetchAvailableCounts()]);
               } else { playError(); }
             } catch { playError(); }
+          } else if (eq.status !== "available") {
+            // Out of service (maintenance, lost, retired and so on): refused,
+            // the same as the web portal and the companion app.
+            playError();
+            showScanNotice({ tone: "error", message: `${eq.name} can't be checked out. Its status is ${formatStatusLabel(eq.status)}.` });
+            resetLastScan();
           } else {
-            // Available — queue for checkout
+            // Available — check bookings and faults before queueing it.
+            let warnings: CheckoutWarnings;
+            try {
+              const userParam = currentUser ? `?userId=${encodeURIComponent(currentUser.id)}` : "";
+              const warnRes = await portalFetch(`/api/portal/equipment/${encodeURIComponent(eq.id)}/checkout-warnings${userParam}`);
+              if (!warnRes.ok) throw new Error("Warnings request failed");
+              warnings = await warnRes.json() as CheckoutWarnings;
+            } catch {
+              // A failed lookup must not be treated as "no booking".
+              playError();
+              showScanNotice({ tone: "error", message: `Couldn't check bookings and faults for ${eq.name}. Scan it again.` });
+              resetLastScan();
+              return;
+            }
+
+            if (warnings.outOfService) {
+              playError();
+              showScanNotice({ tone: "error", message: `${eq.name} can't be checked out. Its status is ${formatStatusLabel(warnings.status)}.` });
+              resetLastScan();
+              return;
+            }
+
+            if (warnings.booking || warnings.openFaults.length > 0) {
+              playError();
+              stopCountdown();
+              const proceed = await askAboutWarnings({
+                itemName: eq.name,
+                category: eq.category,
+                booking: warnings.booking,
+                openFaults: warnings.openFaults,
+              });
+              startCountdown();
+              if (!proceed) {
+                playRemove();
+                showScanNotice({ tone: "warning", message: `${eq.name} wasn't added.` });
+                return;
+              }
+            }
+
+            const notes: string[] = [];
+            if (warnings.offline) notes.push("Offline: bookings and faults not checked");
+            if (warnings.booking) notes.push(`Booked for ${warnings.booking.operationName}, ${describeBookingTime(warnings.booking)}`);
+            if (warnings.openFaults.length > 0) {
+              notes.push(warnings.openFaults.length === 1 ? "Has an open fault" : `Has ${warnings.openFaults.length} open faults`);
+            }
+            for (const alert of warnings.serviceAlerts) notes.push(alert.message);
+
             playScan();
             setItems((prev) => [...prev, {
               id: eq.id, rfidTag: cleanTag, name: eq.name, category: eq.category,
               status: eq.status as TransactionItem["status"], action: "check_out",
+              notes,
             }]);
+            if (warnings.serviceAlerts.length > 0) {
+              showScanNotice({ tone: "warning", message: warnings.serviceAlerts.map((alert) => alert.message).join(". ") });
+            }
             resetLastScan();
           }
           return;
@@ -655,7 +777,7 @@ export default function Portal() {
 
       playError();
     }
-  }, [phase, items, portalAuth, portalFetch, startCountdown, resetLastScan, fetchRecentMovements, fetchAvailableCounts]);
+  }, [phase, items, currentUser, portalAuth, portalFetch, startCountdown, stopCountdown, resetLastScan, showScanNotice, askAboutWarnings, fetchRecentMovements, fetchAvailableCounts]);
 
   // Keep the ref up to date so IPC listeners always call the latest version
   useEffect(() => { processTagRef.current = processTag; }, [processTag]);
@@ -753,6 +875,8 @@ export default function Portal() {
     setCountdown(TIMEOUT_SECONDS);
     setIdleError(null);
     if (idleErrorTimeoutRef.current) { clearTimeout(idleErrorTimeoutRef.current); idleErrorTimeoutRef.current = null; }
+    setScanNotice(null);
+    if (scanNoticeTimeoutRef.current) { clearTimeout(scanNoticeTimeoutRef.current); scanNoticeTimeoutRef.current = null; }
   };
 
   // ── Supervisor exit ──────────────────────────────────────────────────────────
@@ -991,6 +1115,58 @@ export default function Portal() {
     <div className={`portal2 h-screen w-screen overflow-hidden ${bgColor} flex flex-col transition-colors duration-300`}>
       {showSettings && <RfidInputSelector onClose={() => setShowSettings(false)} onExit={requestPortalExit} onUnpair={handleUnpair} />}
 
+      {/* ── Booking and fault warning ── */}
+      {warningPrompt && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
+          <div role="dialog" aria-modal="true" aria-labelledby="warning-title" className="bg-white rounded-2xl shadow-2xl w-full max-w-lg mx-4 p-8" data-testid="warning-dialog">
+            <div className="flex items-center gap-3 mb-4">
+              <AlertTriangle className="h-8 w-8 text-amber-500 flex-shrink-0" aria-hidden="true" />
+              <h2 id="warning-title" className="text-2xl font-bold text-slate-900">
+                {warningPrompt.booking && warningPrompt.openFaults.length > 0
+                  ? `${warningPrompt.itemName} is booked and has a fault`
+                  : warningPrompt.booking
+                  ? `${warningPrompt.itemName} is booked`
+                  : `${warningPrompt.itemName} has an open fault`}
+              </h2>
+            </div>
+            <div className="space-y-3">
+              {warningPrompt.booking && (
+                <div className="flex items-start gap-3 rounded-lg bg-amber-50 border border-amber-200 p-4">
+                  <CalendarClock className="h-6 w-6 text-amber-600 flex-shrink-0 mt-0.5" aria-hidden="true" />
+                  <div>
+                    <div className="text-lg font-semibold text-slate-900">{warningPrompt.booking.operationName}</div>
+                    <div className="text-base text-slate-600">{describeBookingTime(warningPrompt.booking)}</div>
+                    {warningPrompt.booking.reservedForName && (
+                      <div className="text-base text-slate-600">Booked for {warningPrompt.booking.reservedForName}</div>
+                    )}
+                  </div>
+                </div>
+              )}
+              {warningPrompt.openFaults.map((fault) => (
+                <div key={fault.id} className="flex items-start gap-3 rounded-lg bg-red-50 border border-red-200 p-4">
+                  <Wrench className="h-6 w-6 text-red-600 flex-shrink-0 mt-0.5" aria-hidden="true" />
+                  <div>
+                    <div className="text-lg font-semibold text-slate-900">{fault.label || "Fault reported"}</div>
+                    <div className="text-base text-slate-600">
+                      {formatStatusLabel(fault.severity)} severity, reported {formatKioskDateTime(fault.reportedAt)}
+                    </div>
+                    {fault.description && <div className="text-base text-slate-600">{fault.description}</div>}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="mt-6 grid grid-cols-2 gap-3">
+              <Button variant="outline" onClick={() => answerWarningPrompt(false)} className="h-14 text-lg" data-testid="warning-cancel">
+                Don't take it
+              </Button>
+              <Button onClick={() => answerWarningPrompt(true)} className="h-14 text-lg" data-testid="warning-proceed">
+                Check out anyway
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ── Supervisor exit overlay ── */}
       {showExitDialog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
@@ -1208,7 +1384,17 @@ export default function Portal() {
                       <>
                         <h1 className="text-4xl md:text-5xl font-bold text-slate-900 leading-tight">{greeting},<br />{currentUser.firstName} {currentUser.lastName}</h1>
                         <p className="text-slate-500 text-xl mt-2">QID: {currentUser.qid}</p>
-                        <p className="text-slate-600 text-lg mt-2">Scan equipment to add or remove items from this transaction.</p>
+                        {scanNotice ? (
+                          <p
+                            role="status"
+                            className={`text-lg font-medium mt-2 flex items-start gap-2 ${scanNotice.tone === "error" ? "text-red-600" : "text-amber-700"}`}
+                          >
+                            <AlertTriangle className="h-5 w-5 mt-1 flex-shrink-0" aria-hidden="true" />
+                            {scanNotice.message}
+                          </p>
+                        ) : (
+                          <p className="text-slate-600 text-lg mt-2">Scan equipment to add or remove items from this transaction.</p>
+                        )}
                       </>
                     )}
                     {phase === "committing" && (
@@ -1325,6 +1511,9 @@ export default function Portal() {
                           <div className="flex-1 min-w-0">
                             <div className={`font-medium text-sm truncate ${colors.name}`}>{item.name}</div>
                             <div className={`text-xs truncate ${colors.sub}`}>{item.rfidTag} · {item.category.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}</div>
+                            {item.notes?.map((note) => (
+                              <div key={note} className={`text-xs font-medium truncate ${isColoured ? "text-white" : "text-amber-700"}`}>{note}</div>
+                            ))}
                           </div>
                           <div className={`text-xs font-semibold px-2 py-0.5 rounded ${colors.badge}`}>{isOut ? "CHECK OUT" : "CHECK IN"}</div>
                           {phase === "user_scanned" && (
