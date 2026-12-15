@@ -12,6 +12,10 @@ let networkCheckTimer = null;
 let syncTimer = null;
 let sessionGeneration = 0;
 let syncInFlight = false;
+let lastHeartbeatAt = 0;
+let lastHeartbeatPending = null;
+
+const HEARTBEAT_EVERY_MS = 60000;
 
 function configureSession(base) {
   sessionGeneration++;
@@ -52,6 +56,46 @@ async function ping() {
   }
 }
 
+function kioskDeviceId() {
+  let id = db.getConfig('deviceId');
+  if (!id) {
+    id = uuidv4();
+    db.setConfig('deviceId', id);
+  }
+  return id;
+}
+
+function deviceDetails() {
+  let deviceName = null;
+  let appVersion = null;
+  try { deviceName = String(require('os').hostname() || '').slice(0, 80) || null; } catch { /* not available */ }
+  try { appVersion = String(require('../package.json').version || '').slice(0, 40) || null; } catch { /* not available */ }
+  return { deviceName, appVersion };
+}
+
+// Tells the dashboard's Kiosk status that this kiosk is running and how many
+// scans it still has to send. About once a minute, and sooner when the
+// waiting count changes. Failures are ignored; the next one catches up.
+async function sendHeartbeat(force = false) {
+  if (!apiBaseUrl || !remoteToken || !isOnline) return;
+  const pendingCount = db.getPendingCount();
+  const now = Date.now();
+  if (!force && pendingCount === lastHeartbeatPending && now - lastHeartbeatAt < HEARTBEAT_EVERY_MS) return;
+  lastHeartbeatAt = now;
+  lastHeartbeatPending = pendingCount;
+  try {
+    const lastSyncAt = db.getConfig('lastSyncAt') || null;
+    await fetch(`${apiBaseUrl}/api/portal/heartbeat`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${remoteToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: kioskDeviceId(), client: 'desktop', ...deviceDetails(), pendingCount, lastSyncAt }),
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch {
+    // Offline or the server is busy.
+  }
+}
+
 function startNetworkCheck() {
   if (networkCheckTimer) clearInterval(networkCheckTimer);
   networkCheckTimer = setInterval(async () => {
@@ -62,6 +106,7 @@ function startNetworkCheck() {
       runSync().catch(() => {});
     }
     emitStatus();
+    sendHeartbeat().catch(() => {});
   }, 10000);
   // Initial check
   ping().then(online => { isOnline = online; emitStatus(); });
@@ -86,6 +131,7 @@ async function runSync() {
     if (generation === sessionGeneration) {
       db.setConfig('lastSyncAt', new Date().toISOString());
       emitStatus();
+      sendHeartbeat(true).catch(() => {});
     }
   } finally { syncInFlight = false; }
 }
