@@ -49,7 +49,7 @@ test('unpaired setup ignores a legacy PIN, exits, and paired exit still checks t
   vm.runInNewContext(source, {
     require: name => mocks[name] || require(name), __dirname: path.resolve(__dirname, '..'),
     process: { argv: [], platform: 'darwin' }, console: { log() {}, info() {}, warn() {}, error() {} },
-    setInterval: () => 0, setTimeout: () => 0, setImmediate: fn => fn(),
+    setInterval: () => 0, setTimeout: () => 0, setImmediate: fn => fn(), Buffer,
   });
   await ready();
   assert.equal(window.options.fullscreen, true, 'launch fullscreen even without a supervisor PIN');
@@ -68,4 +68,18 @@ test('unpaired setup ignores a legacy PIN, exits, and paired exit still checks t
   assert.equal(quitCount, 1);
   assert.equal((await exit(null, 'paired-pin')).success, true);
   assert.equal(quitCount, 2);
+  // New pairings send a one-way hash of the PIN instead of the PIN.
+  const crypto = require('node:crypto');
+  const salt = crypto.randomBytes(16);
+  const verifier = {
+    algorithm: 'scrypt', N: 16384, r: 8, p: 1, keyLength: 32,
+    salt: salt.toString('base64'),
+    hash: crypto.scryptSync('4821', salt, 32, { N: 16384, r: 8, p: 1 }).toString('base64'),
+  };
+  events.get('set-supervisor-pin')(null, verifier);
+  assert.equal((await exit(null, 'paired-pin')).success, false);
+  assert.equal((await exit(null, '4822')).success, false);
+  assert.equal(quitCount, 2);
+  assert.equal((await exit(null, '4821')).success, true);
+  assert.equal(quitCount, 3);
 });

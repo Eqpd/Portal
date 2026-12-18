@@ -63,7 +63,7 @@ module.exports = function registerRoutes(app, { apiBaseUrl = '', onOrganisationP
       firstName: user.firstName,
       lastName: user.lastName,
       qid: user.qid,
-      rfidCardNumber: user.rfidCardNumber,
+      rfidCardNumber: req.params.rfidTag,
       role: user.role,
     });
   });

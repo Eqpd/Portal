@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, screen, globalShortcut, shell } = require('
 const path = require('path');
 const net = require('net');
 const fs = require('fs');
+const crypto = require('crypto');
 const { autoUpdater } = require('electron-updater');
 const { UnsignedMacUpdater } = require('./unsigned-mac-updater');
 
@@ -46,6 +47,38 @@ function saveConfigToDisk(newConfig) {
 const isDev = process.argv.includes('--dev');
 
 let config = null; // loaded inside whenReady (app.getPath requires app ready)
+
+// The exit PIN check. The server sends a slow one-way hash of the PIN (never
+// the PIN itself) when the kiosk pairs; it's kept in memory only. Older
+// pairings may still pass a plain PIN, which is also kept in memory only.
+let supervisorPinVerifier = null;
+function hasExitPin() {
+  return !!(supervisorPinVerifier || config?.supervisorPin);
+}
+function isPinVerifier(value) {
+  return !!value && typeof value === 'object' && value.algorithm === 'scrypt'
+    && typeof value.salt === 'string' && typeof value.hash === 'string';
+}
+function pinMatches(pin) {
+  const typed = String(pin ?? '').trim();
+  if (!typed) return false;
+  if (supervisorPinVerifier) {
+    const v = supervisorPinVerifier;
+    try {
+      const expected = Buffer.from(v.hash, 'base64');
+      const actual = crypto.scryptSync(typed, Buffer.from(v.salt, 'base64'), v.keyLength || expected.length, {
+        N: v.N, r: v.r, p: v.p, maxmem: 64 * 1024 * 1024,
+      });
+      return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+    } catch {
+      return false;
+    }
+  }
+  const legacy = String(config?.supervisorPin || '');
+  if (!legacy) return false;
+  const digest = (value) => crypto.createHash('sha256').update(value).digest();
+  return crypto.timingSafeEqual(digest(typed), digest(legacy));
+}
 
 // Set to true once the supervisor PIN has been verified — allows the close guard
 // and before-quit guard to pass through so app.quit() lifecycle runs normally.
@@ -162,7 +195,7 @@ app.whenReady().then(async () => {
   });
 
   // Unpaired portals stay outside kiosk mode so operators can configure/exit.
-  if (!isDev && !config.supervisorPin) {
+  if (!isDev && !hasExitPin()) {
     console.info('[kiosk] No supervisor PIN yet; kiosk mode will activate after pairing.');
   }
 
@@ -189,7 +222,7 @@ function createWindow() {
   const { width, height } = screen.getPrimaryDisplay().workAreaSize;
   // Kiosk mode requires a supervisorPin — without one the operator has no way
   // to exit the portal, which would leave the machine permanently locked.
-  kioskMode = !isDev && !!config.supervisorPin;
+  kioskMode = !isDev && hasExitPin();
 
   mainWindow = new BrowserWindow({
     width,
@@ -559,9 +592,15 @@ ipcMain.handle('restart-app', () => {
 // operators can rotate the PIN from the back office without touching each machine.
 ipcMain.on('set-supervisor-pin', (_, pin) => {
   if (config) {
-    config.supervisorPin = pin ? String(pin) : '';
+    if (isPinVerifier(pin)) {
+      supervisorPinVerifier = pin;
+      config.supervisorPin = '';
+    } else {
+      supervisorPinVerifier = null;
+      config.supervisorPin = typeof pin === 'string' && pin ? pin : '';
+    }
     supervisorExitAllowed = false;
-    const nextKioskMode = !isDev && !!config.supervisorPin;
+    const nextKioskMode = !isDev && hasExitPin();
     if (nextKioskMode !== kioskMode) mainWindow?.setKiosk(nextKioskMode);
     kioskMode = nextKioskMode;
     mainWindow?.setAlwaysOnTop(kioskMode, 'screen-saver');
@@ -583,17 +622,15 @@ ipcMain.handle('sync-now', async () => {
 });
 
 ipcMain.handle('confirm-exit', (_, pin) => {
-  const supervisorPin = config?.supervisorPin;
-
   // No PIN configured or kiosk mode off → allow exit without any PIN check.
-  if (!kioskMode || !supervisorPin) {
+  if (!kioskMode || !hasExitPin()) {
     supervisorExitAllowed = true;
     globalShortcut.unregisterAll();
     setImmediate(() => app.quit());
     return { success: true };
   }
 
-  if (String(pin) === String(supervisorPin)) {
+  if (pinMatches(pin)) {
     // Set the flag so the 'close' and 'blur' guards let the quit through,
     // then call app.quit() which runs the full graceful shutdown lifecycle:
     // before-quit → hardware cleanup → window-all-closed → quit.

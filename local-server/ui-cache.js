@@ -43,6 +43,23 @@ function setCachedVersion(v) {
   fs.writeFileSync(path.join(cacheDir, '_version.txt'), String(v));
 }
 
+/**
+ * Where a downloaded file may be saved: inside the cache folder only. A file
+ * name that climbs out of the folder (../), or names a drive or a full path,
+ * returns null and is not saved.
+ */
+function safeCachePath(dir, localRelPath) {
+  if (!dir || typeof localRelPath !== 'string' || !localRelPath) return null;
+  const decoded = (() => { try { return decodeURIComponent(localRelPath); } catch { return null; } })();
+  if (decoded === null) return null;
+  if (decoded.includes('\\') || decoded.includes('\0') || /^[a-zA-Z]:/.test(decoded) || path.isAbsolute(decoded)) return null;
+  if (decoded.split('/').some((part) => part === '..')) return null;
+  const root = path.resolve(dir);
+  const target = path.resolve(root, decoded);
+  if (target === root || !target.startsWith(root + path.sep)) return null;
+  return target;
+}
+
 // ── Version check + download ─────────────────────────────────────────────────
 /**
  * Returns true if a new version was downloaded, false otherwise.
@@ -106,6 +123,10 @@ async function downloadUI() {
         localRel = p;
         p = '/electron-portal/' + p;
       }
+      if (!safeCachePath(cacheDir, localRel) || p.startsWith('//')) {
+        console.warn('[ui-cache] Skipping a file outside the cache folder:', m[1]);
+        return false;
+      }
       assets.push({ serverPath: p, localRelPath: localRel });
     }
 
@@ -116,7 +137,8 @@ async function downloadUI() {
         signal: AbortSignal.timeout(30000),
       });
       if (!r.ok) throw new Error(`HTTP ${r.status} for ${serverPath}`);
-      const localPath = path.join(cacheDir, localRelPath);
+      const localPath = safeCachePath(cacheDir, localRelPath);
+      if (!localPath) throw new Error(`Refused to save ${localRelPath} outside the cache folder`);
       fs.mkdirSync(path.dirname(localPath), { recursive: true });
       fs.writeFileSync(localPath, Buffer.from(await r.arrayBuffer()));
     }));
@@ -158,4 +180,4 @@ function stop() {
 
 function getCacheDir() { return cacheDir; }
 
-module.exports = { init, hasCachedUI, checkAndUpdate, startRefreshTimer, stop, getCacheDir };
+module.exports = { init, hasCachedUI, checkAndUpdate, startRefreshTimer, stop, getCacheDir, safeCachePath };

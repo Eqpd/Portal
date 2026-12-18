@@ -1,5 +1,6 @@
 const path = require('path');
 const { app } = require('electron');
+const crypto = require('crypto');
 const Database = require('better-sqlite3');
 
 let db = null;
@@ -96,6 +97,23 @@ function initSchema() {
     );
     CREATE INDEX IF NOT EXISTS idx_cached_movements_ts ON cached_movements(timestamp);
   `);
+  // Card numbers are no longer kept on the kiosk: only a one-way hash of each,
+  // matched by hashing the scanned card the same way.
+  const userColumns = db.prepare('PRAGMA table_info(users)').all().map(c => c.name);
+  if (!userColumns.includes('rfidCardHash')) {
+    db.exec('ALTER TABLE users ADD COLUMN rfidCardHash TEXT');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_users_rfid_hash ON users(rfidCardHash)');
+  db.exec('UPDATE users SET rfidCardNumber = NULL WHERE rfidCardNumber IS NOT NULL');
+}
+
+// Must match CARD_HASH_ITERATIONS in the API server's kioskSecurity.ts.
+const CARD_HASH_ITERATIONS = 5000;
+
+function hashCardNumber(card, cardKey) {
+  const value = String(card || '').trim().toUpperCase();
+  if (!value || !cardKey) return null;
+  return crypto.pbkdf2Sync(value, cardKey, CARD_HASH_ITERATIONS, 32, 'sha256').toString('base64url');
 }
 
 // ── Config ──────────────────────────────────────────────────────────────────
@@ -128,13 +146,13 @@ function upsertCategory(cat) {
 // ── Users ─────────────────────────────────────────────────────────────────────
 function upsertUser(user) {
   getDb().prepare(`
-    INSERT INTO users (id, firstName, lastName, qid, rfidCardNumber, role, updatedAt)
+    INSERT INTO users (id, firstName, lastName, qid, rfidCardHash, role, updatedAt)
     VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       firstName = excluded.firstName,
       lastName = excluded.lastName,
       qid = excluded.qid,
-      rfidCardNumber = excluded.rfidCardNumber,
+      rfidCardHash = excluded.rfidCardHash,
       role = excluded.role,
       updatedAt = excluded.updatedAt
   `).run(
@@ -142,7 +160,7 @@ function upsertUser(user) {
     user.firstName || '',
     user.lastName || '',
     user.qid || null,
-    user.rfidCardNumber || null,
+    user.rfidCardHash || null,
     user.role || 'staff',
     new Date().toISOString()
   );
@@ -176,7 +194,9 @@ function upsertEquipment(eq) {
 }
 
 function getUserByRfid(rfidTag) {
-  return getDb().prepare('SELECT * FROM users WHERE rfidCardNumber = ? COLLATE NOCASE').get(rfidTag);
+  const hash = hashCardNumber(rfidTag, getConfig('cardKey'));
+  if (!hash) return undefined;
+  return getDb().prepare('SELECT * FROM users WHERE rfidCardHash = ?').get(hash);
 }
 
 function getEquipmentByRfid(rfidTag) {
@@ -333,7 +353,7 @@ function getPendingCount() {
 module.exports = {
   getDb, getConfig, setConfig,
   upsertCategory, upsertUser, upsertEquipment,
-  getUserByRfid, getEquipmentByRfid, getEquipmentById, getUserById,
+  getUserByRfid, getEquipmentByRfid, getEquipmentById, getUserById, hashCardNumber,
   getCheckedOutByUser, getRecentMovements, upsertCachedMovement, getAvailableCounts,
   createCheckout, createCheckin,
   addToOfflineQueue, getPendingQueue, markQueueItemSynced, getPendingCount,

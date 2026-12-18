@@ -217,9 +217,10 @@ async function pullData() {
   if (!armouryId || !apiBaseUrl) return;
   const generation = sessionGeneration;
   try {
-    const [equipmentList, userList] = await Promise.all([
+    const [equipmentList, userList, cardKeyResult] = await Promise.all([
       remoteGet('/api/portal/equipment'),
       remoteGet('/api/portal/users'),
+      remoteGet('/api/portal/card-key'),
     ]);
 
     if (generation !== sessionGeneration) return;
@@ -238,7 +239,10 @@ async function pullData() {
       }
     }
 
-    // Upsert users
+    // Upsert users. Only card hashes are kept, never card numbers.
+    if (cardKeyResult && typeof cardKeyResult.cardKey === 'string' && cardKeyResult.cardKey) {
+      db.setConfig('cardKey', cardKeyResult.cardKey);
+    }
     if (Array.isArray(userList)) {
       for (const u of userList) db.upsertUser(u);
     }

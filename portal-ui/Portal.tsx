@@ -180,6 +180,17 @@ const TIMEOUT_SECONDS = 15;
 const RESULT_DISPLAY_SECONDS = 1;
 
 // ── Component ─────────────────────────────────────────────────────────────────
+
+/**
+ * What the desktop app checks the exit PIN against: a one-way hash of the PIN
+ * from the server, or, for a pairing made before hashing, the PIN itself.
+ */
+function exitPinCheck(settings: unknown): object | string {
+  const s = (settings ?? {}) as { supervisorPinVerifier?: object | null; supervisorPin?: string | null };
+  if (s.supervisorPinVerifier && typeof s.supervisorPinVerifier === 'object') return s.supervisorPinVerifier;
+  return s.supervisorPin ? String(s.supervisorPin) : '';
+}
+
 export default function Portal() {
   // ── Auth ────────────────────────────────────────────────────────────────────
   const [portalAuth, setPortalAuth] = useState<PortalAuth | null>(null);
@@ -239,9 +250,9 @@ export default function Portal() {
   const [hasSupervisorPin, setHasSupervisorPin] = useState(false);
   const exitPinInputRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
-    const pin = portalAuth ? String((portalAuth.settings as any)?.supervisorPin || '') : '';
-    setHasSupervisorPin(!!pin);
-    (window as any).electronAPI?.setSupervisorPin?.(pin);
+    const check = portalAuth ? exitPinCheck(portalAuth.settings) : '';
+    setHasSupervisorPin(!!check);
+    (window as any).electronAPI?.setSupervisorPin?.(check);
   }, [portalAuth]);
 
   // Ref so IPC listener always calls the latest processTag without re-subscribing
@@ -424,11 +435,15 @@ export default function Portal() {
   useEffect(() => {
     const key = "portalAuth2";
     const saved = localStorage.getItem(key);
+    // Keep the saved settings (including the exit PIN check) even when the
+    // saved session has run out, so the kiosk stays locked while it reconnects.
+    let savedSettings: PortalAuth["settings"] = {} as PortalAuth["settings"];
     if (saved) {
       try {
         const auth = JSON.parse(saved) as PortalAuth;
         if (auth.token && auth.armoury?.id && typeof auth.armoury.name === "string" &&
             new Date(auth.expiresAt) > new Date()) { setPortalAuth(auth); return; }
+        if (auth?.settings && typeof auth.settings === "object") savedSettings = auth.settings;
         localStorage.removeItem(key);
       } catch { localStorage.removeItem(key); }
     }
@@ -439,7 +454,7 @@ export default function Portal() {
         organizationDomain: s.organizationDomain,
         expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
         armoury: { id: s.armouryId, name: s.armouryName },
-        settings: {},
+        settings: savedSettings,
       };
       setPortalAuth(offlineAuth);
       localStorage.setItem(key, JSON.stringify(offlineAuth));
@@ -551,12 +566,12 @@ export default function Portal() {
       setAvailableCounts([]);
       localStorage.setItem("portalAuth2", JSON.stringify(auth));
       setPortalAuth(auth);
-      // Push the server-managed supervisor PIN into the Electron main process so
+      // Push the server's exit PIN check into the Electron main process so
       // operators can manage the kiosk exit PIN from the back office.
-      const pin = (auth.settings as any)?.supervisorPin;
-      setHasSupervisorPin(!!pin);
+      const check = exitPinCheck(auth.settings);
+      setHasSupervisorPin(!!check);
       if ((window as any).electronAPI?.setSupervisorPin) {
-        (window as any).electronAPI.setSupervisorPin(pin || '');
+        (window as any).electronAPI.setSupervisorPin(check);
       }
       await savePortalSession({
         armouryId: auth.armoury.id,

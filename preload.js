@@ -49,7 +49,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('ui-updated', (_, data) => cb(data));
   },
 
-  // After pairing, the renderer passes the server-managed supervisor PIN to
-  // the main process so it can be used for kiosk exit without needing config.json.
+  // After pairing, the renderer passes the server's PIN check (a one-way hash
+  // of the exit PIN, or a plain PIN from an older pairing) to the main process.
   setSupervisorPin: (pin) => ipcRenderer.send('set-supervisor-pin', pin),
 });
